@@ -212,7 +212,7 @@ func TestVocabularyCodesAreUniqueAndWellFormed(t *testing.T) {
 		}
 		for i := 0; i < len(p.Code); i++ {
 			c := p.Code[i]
-			if !((c >= 'A' && c <= 'Z') || c == '_') {
+			if (c < 'A' || c > 'Z') && c != '_' {
 				t.Errorf("%s: codes must be SCREAMING_SNAKE_CASE", p.Code)
 				break
 			}

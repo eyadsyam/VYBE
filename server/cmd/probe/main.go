@@ -247,8 +247,6 @@ Then: TMDB_API_KEY=... go run ./cmd/probe tmdb`)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-
 	enc := json.NewEncoder(f)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(map[string]any{
@@ -259,6 +257,12 @@ Then: TMDB_API_KEY=... go run ./cmd/probe tmdb`)
 			"docs/INTEGRATIONS.md must be derived from this file, never from memory.",
 		"calls": results,
 	}); err != nil {
+		_ = f.Close()
+		return err
+	}
+	// The write is only durable once Close succeeds; a deferred Close would
+	// drop that error and report a truncated file as written.
+	if err := f.Close(); err != nil {
 		return err
 	}
 
