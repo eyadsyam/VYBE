@@ -185,10 +185,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pair, err := h.svc.Login(r.Context(), LoginInput{
-		Email: req.Email, Password: req.Password,
-		DeviceName: req.DeviceName, Platform: req.Platform,
-	})
+	pair, err := h.svc.Login(r.Context(), LoginInput(req))
 	if err != nil {
 		if errors.Is(err, ErrInvalidCredentials) {
 			// One response for every failure. See the note in Service.Login:

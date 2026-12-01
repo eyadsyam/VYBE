@@ -76,7 +76,7 @@ func TestHostileTraceIDsAreRejectedNotSanitised(t *testing.T) {
 		{"space", "abc def"},
 		{"json breakout", `abc","evil":"yes`},
 		{"too long", strings.Repeat("a", maxTraceIDLen+1)},
-		{"unicode", "abc‮en"},
+		{"unicode", "abc\u202een"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

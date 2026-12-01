@@ -170,6 +170,7 @@ func VerifyChecksums(list []Migration, applied map[int]AppliedMigration) error {
 			continue
 		}
 		if a.Checksum != m.Checksum {
+			//nolint:staticcheck // ST1005: a multi-line message for the operator, on purpose.
 			return fmt.Errorf(
 				"migration %04d_%s has changed since it was applied\n"+
 					"  applied checksum: %s\n"+
