@@ -54,7 +54,9 @@ CREATE TABLE mutes (
 );
 
 CREATE UNIQUE INDEX idx_mutes_unique ON mutes (muter_id, muted_id, coalesce(room_id, '00000000-0000-0000-0000-000000000000'::uuid));
-CREATE INDEX idx_mutes_muter ON mutes (muter_id) WHERE expires_at IS NULL OR expires_at > now();
+-- No now() in the predicate: index predicates must be IMMUTABLE, so expiry is
+-- filtered at query time and expires_at rides along in the index instead.
+CREATE INDEX idx_mutes_muter ON mutes (muter_id, expires_at);
 
 -- ---------------------------------------------------------------------------
 -- Reports.  ADR-008: append-only, never conflicts.
@@ -131,8 +133,9 @@ CREATE TABLE moderation_actions (
 
 -- Query: "active sanctions against this user" — checked at room join and at
 -- socket subscribe.
-CREATE INDEX idx_modactions_target_active ON moderation_actions (target_user_id, created_at DESC)
-  WHERE expires_at IS NULL OR expires_at > now();
+-- Expiry is filtered at query time (now() is not IMMUTABLE, so it cannot sit
+-- in an index predicate).
+CREATE INDEX idx_modactions_target_active ON moderation_actions (target_user_id, created_at DESC);
 
 -- Query: "appeals awaiting review."
 CREATE INDEX idx_modactions_appeals ON moderation_actions (appealed_at)
