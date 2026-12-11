@@ -35,6 +35,11 @@ AS $$ SELECT public.unaccent('public.unaccent', input) $$;
 --   4. unaccent — Latin diacritics (Pokémon -> Pokemon)
 --   5. lower — case folding
 --
+-- vybe_unaccent is schema-qualified below on purpose.  Postgres 17 runs
+-- CREATE INDEX and other maintenance operations with search_path set to
+-- pg_catalog, pg_temp, so an unqualified call fails there with
+-- "function vybe_unaccent(text) does not exist" (idx on person_name, 0003).
+--
 -- Known limitation, recorded rather than hidden: this does NOT stem Arabic.
 -- كتاب and كتب remain distinct tokens.  Acceptable for a title-matched
 -- catalogue of ~200 curated items; revisit at the ADR-006 migration triggers.
@@ -46,7 +51,7 @@ AS $$
   SELECT CASE
     WHEN input IS NULL THEN NULL
     ELSE lower(
-      vybe_unaccent(
+      public.vybe_unaccent(
         regexp_replace(
           translate(
             normalize(input, NFKC),
