@@ -84,10 +84,13 @@ func (r *PostgresRepository) CreateUser(ctx context.Context, u *User, email, pas
 	})
 }
 
+// userColumns is qualified with the "u" alias every caller gives users:
+// UserByEmail joins user_credentials, which has its own created_at, and an
+// unqualified column there fails with "column reference is ambiguous".
 const userColumns = `
-	id, handle, display_name, COALESCE(avatar_url,''), locale, region,
-	numeral_system, age_band::text, date_of_birth, entitlement_tier::text,
-	is_discoverable, created_at`
+	u.id, u.handle, u.display_name, COALESCE(u.avatar_url,''), u.locale, u.region,
+	u.numeral_system, u.age_band::text, u.date_of_birth, u.entitlement_tier::text,
+	u.is_discoverable, u.created_at`
 
 func scanUser(row pgx.Row) (*User, error) {
 	var u User
@@ -132,7 +135,7 @@ func (r *PostgresRepository) UserByEmail(ctx context.Context, email string) (*Us
 // UserByID returns the user, or (nil, nil) when absent.
 func (r *PostgresRepository) UserByID(ctx context.Context, id string) (*User, error) {
 	u, err := scanUser(r.pool.QueryRow(ctx,
-		`SELECT `+userColumns+` FROM users u WHERE id = $1 AND deleted_at IS NULL`, id))
+		`SELECT `+userColumns+` FROM users u WHERE u.id = $1 AND u.deleted_at IS NULL`, id))
 	if db.IsNoRows(err) {
 		return nil, nil
 	}
