@@ -52,6 +52,29 @@ func (s *PostgresIdemStore) Reserve(
 ) (*IdemRecord, error) {
 	now := s.now()
 
+	// A loser of a concurrent race can come back empty: its ON CONFLICT waits
+	// for the winner to commit, but the statement's snapshot was taken before
+	// that commit, so the fallback SELECT cannot see the winner's row yet. A
+	// second statement gets a fresh snapshot and does. Two attempts suffice.
+	for attempt := 0; attempt < 2; attempt++ {
+		rec, found, err := s.reserveOnce(ctx, actorID, key, endpoint, fingerprint, now, now.Add(ttl))
+		if err != nil || found {
+			return rec, err
+		}
+	}
+	return nil, errors.New("httpx: idempotency reservation vanished")
+}
+
+// reserveOnce runs the reserve statement. found is false only when the key is
+// held by a row this statement's snapshot cannot see.
+//
+// The claimed row comes back through RETURNING, not from re-reading the table:
+// every part of a data-modifying WITH sees the same snapshot, taken before the
+// INSERT ran, so a plain SELECT on idempotency_keys never finds a row the CTE
+// just wrote. The table is read only when the CTE claimed nothing.
+func (s *PostgresIdemStore) reserveOnce(
+	ctx context.Context, actorID, key, endpoint string, fingerprint []byte, now, expires time.Time,
+) (rec *IdemRecord, found bool, err error) {
 	rows, err := s.pool.Query(ctx, `
 		WITH attempted AS (
 			INSERT INTO idempotency_keys
@@ -69,34 +92,36 @@ func (s *PostgresIdemStore) Reserve(
 				WHERE idempotency_keys.expires_at <= $5
 			RETURNING 1
 		)
-		SELECT status, request_fingerprint, COALESCE(response_status,0), COALESCE(response_body,'null'::jsonb),
-		       (SELECT count(*) FROM attempted) AS claimed
-		FROM idempotency_keys WHERE user_id = $1 AND key = $2`,
-		actorID, key, fingerprint, endpoint, now, now.Add(ttl))
+		SELECT ''::text, NULL::bytea, 0, 'null'::jsonb, true
+		FROM attempted
+		UNION ALL
+		SELECT status::text, request_fingerprint, COALESCE(response_status,0), COALESCE(response_body,'null'::jsonb), false
+		FROM idempotency_keys
+		WHERE user_id = $1 AND key = $2 AND NOT EXISTS (SELECT 1 FROM attempted)`,
+		actorID, key, fingerprint, endpoint, now, expires)
 	if err != nil {
-		return nil, fmt.Errorf("reserving idempotency key: %w", err)
+		return nil, false, fmt.Errorf("reserving idempotency key: %w", err)
 	}
 	defer rows.Close()
 
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("reserving idempotency key: %w", err)
+			return nil, false, fmt.Errorf("reserving idempotency key: %w", err)
 		}
-		// Unreachable: the INSERT either created the row or a conflicting one
-		// exists, so the SELECT always finds one.
-		return nil, errors.New("httpx: idempotency reservation vanished")
+		return nil, false, nil
 	}
 
 	var status string
 	var storedFingerprint, body []byte
-	var responseStatus, claimed int
+	var responseStatus int
+	var claimed bool
 	if err := rows.Scan(&status, &storedFingerprint, &responseStatus, &body, &claimed); err != nil {
-		return nil, fmt.Errorf("scanning idempotency record: %w", err)
+		return nil, false, fmt.Errorf("scanning idempotency record: %w", err)
 	}
 
-	if claimed > 0 {
+	if claimed {
 		// We inserted (or reclaimed an expired row). No prior record to report.
-		return nil, nil
+		return nil, true, nil
 	}
 
 	return &IdemRecord{
@@ -104,7 +129,7 @@ func (s *PostgresIdemStore) Reserve(
 		Fingerprint:    storedFingerprint,
 		ResponseStatus: responseStatus,
 		ResponseBody:   normaliseBody(body),
-	}, nil
+	}, true, nil
 }
 
 // normaliseBody turns the `'null'::jsonb` placeholder back into no body.

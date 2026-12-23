@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -128,7 +129,14 @@ func TestPGIdempotencyReserveThenComplete(t *testing.T) {
 	if existing.ResponseStatus != 201 {
 		t.Errorf("response status = %d, want 201", existing.ResponseStatus)
 	}
-	if string(existing.ResponseBody) != string(body) {
+	// jsonb stores the value, not the bytes: `{"id":"room-1"}` comes back as
+	// `{"id": "room-1"}`. Compare what a client would decode.
+	var got, want any
+	if err := json.Unmarshal(existing.ResponseBody, &got); err != nil {
+		t.Fatalf("replayed body %s is not JSON: %v", existing.ResponseBody, err)
+	}
+	_ = json.Unmarshal(body, &want)
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("replayed body = %s, want %s", existing.ResponseBody, body)
 	}
 }
