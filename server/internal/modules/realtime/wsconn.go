@@ -58,6 +58,11 @@ type Conn struct {
 	closeOnce sync.Once
 	done      chan struct{}
 
+	// writeMu serialises every write on this socket: events, pings, control
+	// frames and the close frame. gorilla allows one concurrent writer, and
+	// there are four write paths across three goroutines.
+	writeMu sync.Mutex
+
 	logger *slog.Logger
 	now    func() time.Time
 }
@@ -114,8 +119,10 @@ func (c *Conn) Close(reason string) {
 		// than showing an unexplained 1006. Best-effort: if the peer is
 		// already gone this fails, and that is fine.
 		msg := websocket.FormatCloseMessage(websocket.CloseGoingAway, truncate(reason, 120))
+		c.writeMu.Lock()
 		_ = c.ws.SetWriteDeadline(c.now().Add(WriteWait))
 		_ = c.ws.WriteMessage(websocket.CloseMessage, msg)
+		c.writeMu.Unlock()
 		_ = c.ws.Close()
 	})
 }
@@ -144,8 +151,7 @@ func (c *Conn) WritePump() {
 			}
 
 		case <-ticker.C:
-			_ = c.ws.SetWriteDeadline(c.now().Add(WriteWait))
-			if err := c.ws.WriteMessage(websocket.PingMessage, nil); err != nil {
+			if err := c.writePing(); err != nil {
 				return
 			}
 
@@ -162,22 +168,19 @@ func (c *Conn) WritePump() {
 // behind a backlog of events would defeat their purpose — a PONG that arrives
 // 40 events later measures the wrong thing entirely.
 //
-// The mutex is what keeps this safe alongside WritePump: gorilla allows one
+// writeMu is what keeps this safe alongside WritePump: gorilla allows one
 // writer, and this is the second one.
 func (c *Conn) WriteControl(frame any) error {
 	return c.writeJSON(frame)
 }
 
-var writeMu sync.Mutex
-
+// The lock is per connection, not per process. A package-level one let a
+// single stalled peer hold every other socket's writes for up to WriteWait,
+// and it was never taken by the ping or the close frame, which raced the
+// event writes (go test -race, cmd/api journey test).
 func (c *Conn) writeJSON(frame any) error {
-	// A package-level mutex is coarse — it serialises writes across every
-	// connection in the process — but a per-connection one would have to live
-	// in Conn and be taken by both writers anyway, and the write itself is
-	// microseconds against a 10-second deadline. Revisit if a profile ever
-	// says otherwise; do not revisit on intuition.
-	writeMu.Lock()
-	defer writeMu.Unlock()
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 
 	select {
 	case <-c.done:
@@ -189,6 +192,15 @@ func (c *Conn) writeJSON(frame any) error {
 		return err
 	}
 	return c.ws.WriteJSON(frame)
+}
+
+func (c *Conn) writePing() error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if err := c.ws.SetWriteDeadline(c.now().Add(WriteWait)); err != nil {
+		return err
+	}
+	return c.ws.WriteMessage(websocket.PingMessage, nil)
 }
 
 // ReadPump reads client frames until the socket closes.
